@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+
+{% block content %}
+<header>
+  <h1>Ask your documents</h1>
+  <p class="sub">Embeddings: <code>{{ embedder }}</code> · Vector index: FAISS</p>
+</header>
+
+<div class="layout">
+  <div>
+    <form id="ask">
+      <input id="q" placeholder="Ask a question about your documents" autocomplete="off" required>
+      <div class="options">
+        <label><input type="checkbox" id="gen" checked> Generate an answer</label>
+        <label>Model
+          <select id="backend">
+            {% for b in backends %}<option value="{{ b }}" {{ 'selected' if b == default_backend }}>{{ b }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Passages <input type="number" id="k" value="4" min="1" max="10"></label>
+        <label>Tag <input id="tag" placeholder="any" size="8"></label>
+        <button type="submit" id="askbtn">Ask</button>
+      </div>
+    </form>
+    <p id="status"></p>
+    <article id="answer" hidden></article>
+    <div id="sources"></div>
+  </div>
+
+  <aside>
+    <h2>Library</h2>
+    <details id="addbox">
+      <summary>Add a document</summary>
+      <form id="add">
+        <input name="title" placeholder="Title (optional)">
+        <input name="source" placeholder="Source, e.g. a URL or filename (optional)">
+        <input name="tags" placeholder="Tags, comma-separated">
+        <label class="file">Upload .txt, .md or .pdf <input type="file" name="file" accept=".txt,.md,.pdf"></label>
+        <textarea name="text" rows="5" placeholder="…or paste text here"></textarea>
+        <button type="submit" id="addbtn">Embed and add</button>
+        <p id="addmsg"></p>
+      </form>
+    </details>
+    <ul id="docs"></ul>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const $ = (id) => document.getElementById(id);
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;   // textContent only: documents and model output are untrusted
+    return e;
+  }
+
+  // ---- library ----
+  async function loadDocs() {
+    const docs = await (await fetch("/api/documents")).json();
+    const ul = $("docs");
+    ul.replaceChildren();
+    if (!docs.length) {
+      ul.append(el("li", "empty", "No documents yet. Add one above, or run seed.py."));
+      $("addbox").open = true;
+      return;
+    }
+    for (const d of docs) {
+      const li = el("li");
+      li.append(el("strong", "", d.title));
+      li.append(el("span", "meta", [d.source, `${d.chunks} chunk${d.chunks === 1 ? "" : "s"}`].filter(Boolean).join(" · ")));
+      if (d.tags.length) {
+        const tags = el("span", "tags");
+        d.tags.forEach((t) => tags.append(el("span", "tag", t)));
+        li.append(tags);
+      }
+      const del = el("button", "ghost", "Delete");
+      del.onclick = async () => {
+        if (!confirm(`Delete "${d.title}"?`)) return;
+        await fetch(`/api/documents/${d.id}`, { method: "DELETE" });
+        loadDocs();
+      };
+      li.append(del);
+      ul.append(li);
+    }
+  }
+
+  $("add").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $("addbtn"), msg = $("addmsg");
+    btn.disabled = true;
+    msg.textContent = "Chunking and embedding…";
+    try {
+      const res = await fetch("/api/documents", { method: "POST", body: new FormData(e.target) });
+      const body = await res.json();
+      if (!res.ok) { msg.textContent = body.error; return; }
+      msg.textContent = `Added ${body.chunks} chunk${body.chunks === 1 ? "" : "s"}.`;
+      e.target.reset();
+      loadDocs();
+    } catch (err) {
+      msg.textContent = "Request failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  // ---- ask ----
+  $("gen").onchange = () => ($("askbtn").textContent = $("gen").checked ? "Ask" : "Search");
+
+  function renderSources(sources) {
+    const box = $("sources");
+    for (const s of sources) {
+      const card = el("details", "source");
+      const head = el("summary");
+      head.append(el("span", "badge", `[${s.n}]`), el("strong", "", s.title));
+      head.append(el("span", "meta", [s.source, `part ${s.chunk_index + 1}`, `score ${s.score.toFixed(2)}`].filter(Boolean).join(" · ")));
+      card.append(head, el("p", "passage", s.text));
+      box.append(card);
+    }
+  }
+
+  $("ask").onsubmit = async (e) => {
+    e.preventDefault();
+    const answer = $("answer"), status = $("status"), btn = $("askbtn");
+    answer.hidden = true; answer.textContent = "";
+    $("sources").replaceChildren();
+    status.textContent = "Searching…";
+    btn.disabled = true;
+    let found = 0, retrievalMs = 0, genStart = 0, failed = false;
+    const plural = (n) => `${n} passage${n === 1 ? "" : "s"}`;
+
+    function handle(m) {
+      if (m.type === "sources") {
+        found = m.sources.length; retrievalMs = m.retrieval_ms; genStart = performance.now();
+        renderSources(m.sources);
+        status.textContent = found
+          ? `${plural(found)} found in ${retrievalMs} ms` + ($("gen").checked ? " · generating…" : "")
+          : "No matching passages. Add documents, or loosen the tag filter.";
+      } else if (m.type === "token") {
+        answer.hidden = false;
+        answer.textContent += m.text;
+      } else if (m.type === "error" || m.type === "warning") {
+        failed = true; status.textContent = m.message;
+      } else if (m.type === "done" && !failed && found && $("gen").checked) {
+        status.textContent = `${plural(found)} in ${retrievalMs} ms · answer in ${((performance.now() - genStart) / 1000).toFixed(1)} s`;
+      }
+    }
+
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: $("q").value, backend: $("backend").value, answer: $("gen").checked,
+          k: Number($("k").value), tag: $("tag").value,
+        }),
+      });
+      if (!res.ok) { status.textContent = (await res.json()).error; return; }
+      const reader = res.body.getReader(), decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          handle(JSON.parse(buf.slice(0, nl)));
+          buf = buf.slice(nl + 1);
+        }
+      }
+    } catch (err) {
+      status.textContent = "Request failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  loadDocs();
+</script>
+{% endblock %}

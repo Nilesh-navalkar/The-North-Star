@@ -1,0 +1,27 @@
+diff --git a/app/pagination.py b/app/pagination.py
+index 3f2a1b4..9c0d7e2 100644
+--- a/app/pagination.py
++++ b/app/pagination.py
+@@ -8,4 +8,6 @@ def paginate(items, page, per_page=20):
+     """Return one page of items. Pages start at 1."""
+-    start = page * per_page
++    if page < 1:
++        raise ValueError("page must be >= 1")
++    start = (page - 1) * per_page
+     end = start + per_page
+     return items[start:end]
+diff --git a/tests/test_pagination.py b/tests/test_pagination.py
+index 1a2b3c4..5d6e7f8 100644
+--- a/tests/test_pagination.py
++++ b/tests/test_pagination.py
+@@ -12,3 +12,9 @@ def test_second_page():
+     assert paginate(list(range(50)), 2) == list(range(20, 40))
+ 
+ 
++def test_first_page_starts_at_zero_index():
++    assert paginate(list(range(50)), 1)[0] == 0
++
++
++def test_page_zero_is_rejected():
++    with pytest.raises(ValueError):
++        paginate([1, 2, 3], 0)

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block content %}
+<header>
+  <h1>Commit message generator</h1>
+  <div class="controls">
+    <label>Output
+      <select id="mode">
+        {% for key, label in modes.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Backend
+      <select id="backend">
+        {% for b in backends %}<option value="{{ b }}" {{ 'selected' if b == default_backend }}>{{ b }}</option>{% endfor %}
+      </select>
+    </label>
+  </div>
+</header>
+
+<div class="panes">
+  <section>
+    <div class="bar">
+      <h2>Diff</h2>
+      <span>
+        <button type="button" class="ghost" id="sample">Load sample</button>
+        <button type="button" class="ghost" id="staged">Use staged changes</button>
+      </span>
+    </div>
+    <textarea id="diff" spellcheck="false" placeholder="Paste the output of `git diff --staged`"></textarea>
+    <button type="button" id="go">Generate</button>
+  </section>
+
+  <section>
+    <div class="bar">
+      <h2>Result</h2>
+      <button type="button" class="ghost" id="copy">Copy</button>
+    </div>
+    <pre id="out" aria-live="polite"></pre>
+    <p id="meta"></p>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  async function fill(url) {
+    const res = await fetch(url);
+    if (res.headers.get("content-type")?.includes("json")) {
+      const body = await res.json();
+      if (body.error) return ($("meta").textContent = body.error);
+      $("diff").value = body.diff || "";
+      if (!body.diff) $("meta").textContent = "No staged changes. Run `git add` first.";
+    } else {
+      $("diff").value = await res.text();
+    }
+  }
+  $("sample").onclick = () => fill("/api/sample");
+  $("staged").onclick = () => fill("/api/staged");
+
+  $("copy").onclick = async () => {
+    await navigator.clipboard.writeText($("out").textContent);
+    $("copy").textContent = "Copied";
+    setTimeout(() => ($("copy").textContent = "Copy"), 1200);
+  };
+
+  $("go").onclick = async () => {
+    const out = $("out"), meta = $("meta"), btn = $("go");
+    out.textContent = ""; meta.textContent = "Generating…"; btn.disabled = true;
+    const t0 = performance.now();
+    let tFirst = null, chunks = 0;
+
+    try {
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend: $("backend").value, mode: $("mode").value, diff: $("diff").value }),
+      });
+      if (!res.ok) { meta.textContent = (await res.json()).error; return; }
+
+      const reader = res.body.getReader(), decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        tFirst ??= performance.now();
+        chunks++;
+        out.textContent += decoder.decode(value, { stream: true });
+      }
+      const total = (performance.now() - t0) / 1000;
+      const first = ((tFirst ?? performance.now()) - t0) / 1000;
+      const gen = Math.max(total - first, 0.001);
+      meta.textContent =
+        `first token ${first.toFixed(1)}s · total ${total.toFixed(1)}s · ~${(chunks / gen).toFixed(0)} chunks/s · ` +
+        `${res.headers.get("X-Files")} file(s)` +
+        (res.headers.get("X-Truncated") === "true" ? " · diff truncated to fit the model" : "");
+    } catch (err) {
+      meta.textContent = "Request failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+</script>
+{% endblock %}
