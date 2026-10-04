@@ -3,6 +3,6 @@ venv
 .venv
 .github
 .vscode
-
+*.gguf
 !**/.github/
 !**/.github/**
