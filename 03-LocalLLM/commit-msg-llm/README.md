@@ -15,9 +15,8 @@ cp .env.example .env
 
 **llama.cpp:**
 ```bash
-pip install -r requirements-llamacpp.txt huggingface_hub
-huggingface-cli download Qwen/Qwen2.5-0.5B-Instruct-GGUF \
-  qwen2.5-0.5b-instruct-q4_k_m.gguf --local-dir models
+pip install -r requirements-llamacpp.txt
+download Qwen/Qwen2.5-0.5B-Instruct-GGUF from https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/tree/main (this repo already has the model in ./models)
 ```
 
 ## Use it
@@ -34,19 +33,6 @@ python cli.py --commit               # generate, confirm, commit
 # As a git alias (run from any repo)
 git config --global alias.cm '!python /path/to/commit-msg-llm/cli.py --commit'
 ```
-
-## Why it works with a tiny model
-
-| Problem with small models | What this project does (file) |
-|---|---|
-| Context is small, big diffs overflow it | Drops lockfiles/minified files, adds a per-file summary, truncates the rest (`diff_utils.py`) |
-| They ignore long instructions | Short system prompt plus one worked example per mode (`prompts.py`) |
-| They ramble or get creative | Low temperature, `max_tokens=200`, output cleanup of fences and labels (`prompts.py`) |
-| Ollama silently truncates input | Sets `num_ctx` explicitly (`llm/ollama_backend.py`) |
-
-The web UI shows time to first token, total time, and chunks/s so you can compare the two backends.
-Expect rough edges: a 0.5B model will sometimes pick the wrong type or scope. Try
-`qwen2.5:1.5b` or `3b` (set `OLLAMA_MODEL` / swap the GGUF) to see quality improve.
 
 ## Notes
 - Runs locally and reads diffs you give it. `REPO_PATH` in `.env` controls which repo the

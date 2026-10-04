@@ -1,0 +1,8 @@
+.env
+venv
+.venv
+.github
+.vscode
+
+!**/.github/
+!**/.github/**
