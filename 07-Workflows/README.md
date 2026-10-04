@@ -100,5 +100,6 @@ Prompt
     {
         "chat.promptFiles": true
     }
+ 4. Make sure .github folder is in the root of repo and prompts/instructions are named correctly   
 
 ---
